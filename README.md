@@ -90,3 +90,12 @@ Model weights (`*.pt`, `*.pth`, `*.onnx`) are excluded from git via `.gitignore`
   python3 prepare_dataset.py --src data/clean_all --out data --seed 42 --train-variants 2
   python3 train.py --seed 42 --data data --epochs 30 --batch 16 --out models/unet_v2.pt
   ```
+
+
+## Running Unit Tests
+
+From the repo root:
+
+```bash
+python3 -m unittest discover -s tests
+```

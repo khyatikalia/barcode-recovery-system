@@ -11,16 +11,30 @@ venv/
 # macOS
 .DS_Store
 
-# Model weights
+# Model weights (all *.pt except models/frozen/ tracked CSVs)
 *.pt
 *.pth
 *.onnx
+
+# Old unet_* artefacts in models/ root (not part of frozen release)
+models/unet_history.csv
+models/unet_history.json
+models/unet_split_manifest.csv
+models/unet.pt
+models/unet_v2.pt
+models/unet_v2_history.csv
+models/unet_v2_history.json
+models/unet_v2_split_manifest.csv
 
 # Datasets (all generated/frozen dataset folders)
 data/
 data/val2/
 data/ean13_courier/
 data/test_frozen/
+
+# Temporary manifest databases created by eval scripts
+temp_*.db
+temp_*.run_config.json
 
 # Logs & temporary evaluation CSVs
 *.log
@@ -30,3 +44,5 @@ per_image*.csv
 .env
 *.key
 credentials*
+
+# demo_samples/ is tracked — do NOT add it here

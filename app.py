@@ -2,9 +2,13 @@
 
 Run with:
     streamlit run app.py
+
+Standing rules: do NOT edit pipeline.py, train.py or damage.py.
 """
+import hashlib
 import io
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -14,228 +18,280 @@ import pandas as pd
 import streamlit as st
 from PIL import Image
 
-from generate_barcodes import render_ean13
 from pipeline import (DEFAULT_MIN_SCORE, PIN_ROUTING_TABLE, check_digit_ok,
                       load_model, pick_device, route_by_pincode, run_pipeline)
 
+# ---------------------------------------------------------------------------
+# Paths & constants
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).parent
-MODEL_PATH = ROOT / "models" / "unet.pt"
-if not MODEL_PATH.exists() and (ROOT / "models" / "unet_v2.pt").exists():
-    MODEL_PATH = ROOT / "models" / "unet_v2.pt"
-
+_DEFAULT_MODEL_PATH = ROOT / "models" / "frozen" / "unet_v2_final.pt"
+MODEL_PATH = Path(os.environ.get("MODEL_PATH", str(_DEFAULT_MODEL_PATH)))
+FREEZE_JSON = ROOT / "results" / "freeze.json"
+DEMO_SAMPLES_DIR = ROOT / "demo_samples"
 DATASET_DIR = ROOT / "data" / "ean13_courier"
 DB_PATH = DATASET_DIR / "ean13_manifest.db"
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
 
+# ---------------------------------------------------------------------------
+# Page config & banner
+# ---------------------------------------------------------------------------
 st.set_page_config(
     page_title="EAN-13 Barcode Recovery & Courier Sorting",
     page_icon="📦",
-    layout="wide"
+    layout="wide",
 )
 
 st.title("📦 EAN-13 Barcode Recovery & Automated Courier Sorting")
+st.warning(
+    "⚠️ **Research prototype. EAN-13 only. Trained on synthetic damage. Not for production routing.**"
+)
 st.caption(
-    "End-to-End AI Logistics Pipeline: "
-    "Enhancement (OpenCV) ➔ ZXing ➔ U-Net Reconstruction ➔ Check-Digit Guard ➔ "
-    "Consistency Guard ➔ Database Manifest Guard ➔ PIN-to-Lane Sorting."
+    "Pipeline: ZXing direct → OpenCV enhance → ZXing enhanced → "
+    "U-Net recovery → Check-digit guard → Consistency guard → DB guard → Route / Manual review."
 )
 
 
+# ---------------------------------------------------------------------------
+# Model loading (cached, sha256-verified)
+# ---------------------------------------------------------------------------
 @st.cache_resource
-def _load_cached_model(path_str: str, dev: str):
-    return load_model(path_str, dev)
+def _load_verified_model(path_str: str, expected_sha256: str):
+    """Load model and verify sha256. Raises if mismatch or file missing."""
+    p = Path(path_str)
+    if not p.is_file():
+        raise FileNotFoundError(
+            f"Checkpoint not found: {p}\n"
+            "Set MODEL_PATH env var to point to the correct checkpoint, "
+            "or regenerate with: python3 train.py"
+        )
+    actual = hashlib.sha256(p.read_bytes()).hexdigest()
+    if actual != expected_sha256:
+        raise ValueError(
+            f"Checkpoint SHA-256 mismatch!\n"
+            f"  Expected : {expected_sha256}\n"
+            f"  Got      : {actual}\n"
+            f"  File     : {p}\n"
+            "The file may be corrupted or is not the frozen checkpoint."
+        )
+    dev = pick_device()
+    m = load_model(str(p), dev)
+    return m, dev
 
 
 def get_model():
-    p = ROOT / "models" / "unet.pt"
-    if not p.exists():
-        p = ROOT / "models" / "unet_v2.pt"
-    if not p.exists():
-        return None, "cpu"
-    dev = pick_device()
-    return _load_cached_model(str(p), dev), dev
+    try:
+        with open(FREEZE_JSON) as fh:
+            freeze = json.load(fh)
+        expected_sha256 = freeze["sha256"]
+    except Exception as exc:
+        st.error(f"Cannot read results/freeze.json: {exc}")
+        st.stop()
+
+    try:
+        return _load_verified_model(str(MODEL_PATH), expected_sha256)
+    except FileNotFoundError as exc:
+        st.error(f"**Model not found.**\n\n{exc}")
+        st.stop()
+    except ValueError as exc:
+        st.error(f"**Checkpoint verification failed.**\n\n{exc}")
+        st.stop()
 
 
+# ---------------------------------------------------------------------------
+# DB connection
+# ---------------------------------------------------------------------------
 def get_db_connection():
     if DB_PATH.exists():
         return sqlite3.connect(str(DB_PATH), check_same_thread=False)
     return None
 
 
-model, device = get_model()
-if model is None:
-    st.error(
-        "⚠️ AI recovery model checkpoint not found at 'models/unet.pt' or 'models/unet_v2.pt'. "
-        "AI reconstruction is disabled. Standard OpenCV enhancement, ZXing decoding, and "
-        "Database/PIN routing guards will continue to operate."
-    )
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+SOURCE_NAMES = {
+    "direct": "Direct ZXing",
+    "enhanced": "OpenCV Enhanced",
+    "recovered": "U-Net + ZXing",
+    None: "Unreadable",
+}
 
+OUTCOME_EMOJI = {"accepted": "✅", "manual_review": "⚠️"}
+
+
+def _check_label(val):
+    if val is True:
+        return "✅ PASS"
+    if val is False:
+        return "❌ FAIL"
+    return "—"
+
+
+def render_pipeline_result(res, model_thr: float):
+    """Display decoded value, guard checks, consistency score, decision."""
+    st.markdown("---")
+
+    # --- decision banner ---
+    status = res.get("status")
+    route = res.get("route")
+    candidate = res.get("candidate")
+
+    if status == "accepted" and route:
+        st.success(
+            f"### ✅ AUTO-ROUTE → **{route['lane']}** ({route['hub']})\n"
+            f"**EAN-13:** `{res['value']}` · **PIN:** `{route['pin']}` ({route['region']})"
+        )
+    elif status == "accepted":
+        st.warning(
+            f"### ⚠️ ACCEPTED — Manual Dispatch (no routing PIN)\n"
+            f"**EAN-13:** `{res['value']}`"
+        )
+    else:
+        st.error(
+            f"### ⚠️ MANUAL REVIEW REQUIRED\n"
+            f"**Reason:** {res.get('reason', 'Unknown')}"
+        )
+        if candidate:
+            st.info(f"Candidate read (blocked): `{candidate}`")
+
+    # --- pipeline images ---
+    c1, c2, c3 = st.columns(3)
+    c1.image(res["gray"], caption="1. Input (gray)", clamp=True)
+    if res.get("enhanced") is not None:
+        c2.image(res["enhanced"], caption="2. CLAHE enhanced", clamp=True)
+    else:
+        c2.caption("Enhancement not needed (direct read).")
+    if res.get("recovered") is not None:
+        c3.image(res["recovered"], caption="3. U-Net recovered", clamp=True)
+    else:
+        c3.caption("U-Net not needed or no candidate.")
+
+    # --- guard check badges ---
+    st.markdown("**Safety-check results:**")
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Read path", SOURCE_NAMES.get(res.get("source"), "—"))
+    m2.metric("Format", res.get("format") or "—")
+    cd = res.get("check_digit")
+    m3.metric("Check digit", _check_label(cd))
+    score = res.get("score")
+    thr_str = f"(thr {model_thr:.2f})"
+    if score is not None:
+        score_lbl = f"{score:.3f} " + ("✅" if score >= model_thr else "❌") + f" {thr_str}"
+    else:
+        score_lbl = f"— (direct) {thr_str}"
+    m4.metric("Consistency", score_lbl)
+    db_match = res.get("db_verified")
+    m5.metric("DB verified", _check_label(db_match) if db_match is not None else "—")
+
+    # --- shipment card if matched ---
+    if res.get("shipment"):
+        s = res["shipment"]
+        st.markdown("### 📋 Shipment Record")
+        col_l, col_r = st.columns(2)
+        with col_l:
+            st.info(
+                f"🚚 **Carrier:** {s.get('carrier', '—')}\n\n"
+                f"🏷️ **AWB:** `{s.get('awb', '—')}`\n\n"
+                f"📦 **Order:** `{s.get('order_id', '—')}`"
+            )
+        with col_r:
+            pin_val = s.get("consignee_pin") or s.get("pin") or "—"
+            st.info(
+                f"📍 **Consignee PIN:** {pin_val}\n\n"
+                f"📅 **Ship date:** {s.get('ship_date', '—')}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Main — load model & DB
+# ---------------------------------------------------------------------------
+model, device = get_model()
+model_thr = float(getattr(model, "min_consistency", DEFAULT_MIN_SCORE))
 db_conn = get_db_connection()
 
+# ---------------------------------------------------------------------------
+# Tabs
+# ---------------------------------------------------------------------------
 tab_scan, tab_manifest, tab_routing = st.tabs([
-    "1. Live Scanner & Sorting Pipeline",
+    "1. Scanner & Pipeline",
     "2. Courier Manifest Database",
-    "3. PIN-to-Lane Routing Table"
+    "3. PIN-to-Lane Routing",
 ])
 
-# -----------------------------------------------------------------------------
-# TAB 1: Live Scanner & Routing Pipeline
-# -----------------------------------------------------------------------------
+# =============================================================================
+# TAB 1 – Scanner
+# =============================================================================
 with tab_scan:
-    st.subheader("Scan Barcode / Label & Execute Auto-Routing")
+    st.subheader("Scan Barcode → Recover → Verify → Route")
 
     source_mode = st.radio(
-        "Choose Input Source:",
-        ["🎯 Pick Test Sample from Dataset", "📁 Upload Image File", "📷 Live Webcam / Camera"],
-        horizontal=True
+        "Input source:",
+        ["🗂️ Try a sample", "📁 Upload image", "📷 Camera"],
+        horizontal=True,
     )
 
     img_bgr = None
 
-    if source_mode == "🎯 Pick Test Sample from Dataset":
-        sample_options = {}
-        if (DATASET_DIR / "clean").exists():
-            for p in sorted((DATASET_DIR / "clean").glob("*.png"))[:3]:
-                sample_options[f"Clean EAN-13 Barcode: {p.stem}"] = str(p)
-        if (DATASET_DIR / "damaged").exists():
-            for p in sorted((DATASET_DIR / "damaged").glob("*.png"))[:3]:
-                sample_options[f"Damaged EAN-13 Barcode: {p.name}"] = str(p)
-        if (DATASET_DIR / "torn").exists():
-            for p in sorted((DATASET_DIR / "torn").glob("*.png"))[:3]:
-                sample_options[f"Torn EAN-13 Barcode: {p.name}"] = str(p)
-        if (DATASET_DIR / "labels").exists():
-            for p in sorted((DATASET_DIR / "labels").glob("*.png"))[:2]:
-                sample_options[f"Courier Shipping Label (with EAN-13 & QR): {p.stem}"] = str(p)
-
-        # Hallucination test case: in-memory valid EAN-13 not in database
-        sample_options["⚠️ Anti-Hallucination Test: Valid EAN-13 not in Manifest (8901234567890)"] = "__hallucination_test__"
-
-        chosen_label = st.selectbox("Select Sample Image:", list(sample_options.keys()))
-        if chosen_label:
-            target_path = sample_options[chosen_label]
-            if target_path == "__hallucination_test__":
-                # Render in memory using render_ean13("890123456789")
-                test_code12 = "890123456789"
-                test_arr = render_ean13(test_code12, size=(384, 128))
-                img_bgr = cv2.cvtColor(test_arr, cv2.COLOR_GRAY2BGR)
-
-                # Verify rendered barcode value is not in manifest database
-                if db_conn:
-                    cur = db_conn.cursor()
-                    cur.execute("SELECT awb FROM shipments WHERE awb = '8901234567890'")
-                    found = cur.fetchone()
-                    assert found is None, "Anti-hallucination test barcode must NOT be present in active manifest database!"
-            elif Path(target_path).exists():
-                img_bgr = cv2.imread(target_path)
-            else:
-                st.info(
-                    "Sample file not found. Generate the dataset by running:\n"
-                    "`python generate_ean13_courier_manifest.py --count 200 --sequential`"
-                )
-
-    elif source_mode == "📁 Upload Image File":
-        up_file = st.file_uploader("Upload an EAN-13 barcode or shipping label", type=["png", "jpg", "jpeg", "bmp"])
-        if up_file:
-            img_bgr = cv2.imdecode(np.frombuffer(up_file.read(), np.uint8), cv2.IMREAD_COLOR)
-
-    else:
-        cam_file = st.camera_input("Capture barcode with camera")
-        if cam_file:
-            img_bgr = cv2.imdecode(np.frombuffer(cam_file.read(), np.uint8), cv2.IMREAD_COLOR)
-
-    if img_bgr is not None:
-        st.markdown("---")
-        with st.spinner("Executing Pipeline Guards & Routing..."):
-            res = run_pipeline(img_bgr, model=model, device=device, db_manifest=db_conn)
-
-        # Display Pipeline Image Stages
-        c1, c2, c3 = st.columns(3)
-        c1.image(res["gray"], caption="1. Input Image (Grayscale)", clamp=True, width="stretch")
-        if res["enhanced"] is not None:
-            c2.image(res["enhanced"], caption="2. OpenCV CLAHE Enhancement", clamp=True, width="stretch")
-        else:
-            c2.info("OpenCV enhancement not required (direct read successful).")
-
-        if res["recovered"] is not None:
-            c3.image(res["recovered"], caption="3. U-Net AI Reconstruction", clamp=True, width="stretch")
-        else:
-            c3.info("U-Net recovery not needed or no candidate generated.")
-
-        st.markdown("---")
-
-        # Pipeline Decision Banner
-        if res["status"] == "accepted" and res.get("route") is not None:
-            route = res["route"]
-            st.success(
-                f"### ✅ DECISION: AUTO-ROUTE ➔ **{route['lane']}** ({route['hub']})\n"
-                f"**EAN-13 / AWB:** `{res['value']}` | **Destination PIN:** `{route['pin']}` ({route['region']})"
-            )
-        elif res["status"] == "accepted":
+    # ---- sample picker ----
+    if source_mode == "🗂️ Try a sample":
+        samples = {}
+        if DEMO_SAMPLES_DIR.exists():
+            for p in sorted(DEMO_SAMPLES_DIR.glob("sample_*.png")):
+                label = p.stem.replace("_", " ")
+                samples[label] = p
+        if not samples:
             st.warning(
-                f"### ⚠️ DECISION: ACCEPTED (NO ROUTE - MANUAL DISPATCH)\n"
-                f"**EAN-13 / AWB:** `{res['value']}` (Check digit valid, but delivery PIN could not be routed)"
+                "No demo samples found in demo_samples/. "
+                "Run `python3 generate_demo_samples.py` to create them."
             )
         else:
-            st.error(
-                f"### ⚠️ DECISION: MANUAL REVIEW REQUIRED\n"
-                f"**Reason:** {res['reason']}"
-            )
-            if res.get("candidate"):
-                st.warning(f"Candidate value read: `{res['candidate']}` (BLOCKED from auto-routing by safety guards)")
-
-        # Diagnostic Metric Badges
-        SOURCE_NAMES = {
-            "direct": "Plain ZXing (Direct)",
-            "enhanced": "OpenCV Enhancement",
-            "recovered": "U-Net Reconstruction + ZXing",
-            None: "Unreadable",
-        }
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("Format", res.get("format") or "N/A")
-        m2.metric("Pipeline Stage", SOURCE_NAMES.get(res.get("source"), "None"))
-        cd = res.get("check_digit")
-        m3.metric("Check Digit (GS1)", "VALID" if cd else ("INVALID" if cd is False else "N/A"))
-        score = res.get("score")
-        m4.metric("Consistency", f"{score:.2f}" if score is not None else "N/A (Direct Read)")
-        db_match = res.get("db_verified")
-        m5.metric("Database Match", "VERIFIED" if db_match else ("NOT FOUND" if db_match is False else "N/A"))
-
-        # Render Shipment Dispatch Card if present in database
-        if res.get("shipment"):
-            s = res["shipment"]
-            st.markdown("### 📋 Verified Shipment Dispatch Details")
-            col_left, col_right = st.columns(2)
-            with col_left:
-                st.info(
-                    f"🚚 **Courier Partner:** {s.get('carrier')}\n\n"
-                    f"🏷️ **Tracking (EAN-13):** `{s.get('awb')}`\n\n"
-                    f"📦 **Order ID:** `{s.get('order_id')}`\n\n"
-                    f"⚖️ **Weight:** {s.get('weight_kg')} kg | **Items:** {s.get('contents')}"
-                )
-            with col_right:
-                pay_str = f"COD (₹{s.get('cod_amount')})" if str(s.get('payment_mode')).upper() == "COD" else s.get('payment_mode')
-                st.warning(
-                    f"💳 **Payment:** {pay_str}\n\n"
-                    f"📅 **Dispatch Date:** {s.get('ship_date')}\n\n"
-                    f"🏢 **Origin:** {s.get('shipper_name')} ({s.get('shipper_city')} - {s.get('shipper_pin')})"
+            chosen = st.selectbox("Pick a sample image:", list(samples.keys()))
+            if chosen:
+                img_bgr = cv2.imread(str(samples[chosen]))
+                st.image(
+                    cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB),
+                    caption=f"Sample: {chosen}",
+                    width=384,
                 )
 
-            st.markdown(
-                f"**📍 Delivery Destination:** **{s.get('consignee_name')}** (Ph: `{s.get('consignee_phone')}`)\n\n"
-                f"{s.get('consignee_address')}, {s.get('consignee_city')}, {s.get('consignee_state')} - **{s.get('consignee_pin')}**"
-            )
+    # ---- file upload ----
+    elif source_mode == "📁 Upload image":
+        up = st.file_uploader(
+            "Upload an EAN-13 barcode image (PNG or JPG, max 5 MB):",
+            type=["png", "jpg", "jpeg"],
+        )
+        if up:
+            raw = up.read()
+            if len(raw) > MAX_UPLOAD_BYTES:
+                st.error(f"File is {len(raw)/1e6:.1f} MB — maximum is 5 MB.")
+            else:
+                img_bgr = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
 
-# -----------------------------------------------------------------------------
-# TAB 2: Courier Manifest Database
-# -----------------------------------------------------------------------------
+    # ---- camera ----
+    else:
+        cam = st.camera_input("Capture barcode with webcam or phone camera")
+        if cam:
+            raw = cam.read()
+            img_bgr = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+
+    # ---- run pipeline ----
+    if img_bgr is not None:
+        with st.spinner("Running pipeline…"):
+            res = run_pipeline(img_bgr, model=model, device=device, db_manifest=db_conn)
+        render_pipeline_result(res, model_thr)
+
+# =============================================================================
+# TAB 2 – Manifest Database
+# =============================================================================
 with tab_manifest:
-    st.subheader("Courier Manifest Database & Shipment Records")
+    st.subheader("Courier Manifest Database")
 
-    # File uploader to accept user's Excel or CSV manifest
-    with st.expander("📤 Upload Custom Courier Manifest File (.xlsx / .csv)", expanded=False):
+    with st.expander("📤 Upload custom manifest (.xlsx / .csv)", expanded=False):
         uploaded_doc = st.file_uploader(
-            "Upload Excel or CSV file containing shipment barcode records:",
+            "Upload Excel or CSV with shipment barcode records:",
             type=["xlsx", "xls", "csv"],
-            key="user_manifest_upload"
+            key="user_manifest_upload",
         )
         if uploaded_doc is not None:
             try:
@@ -243,80 +299,59 @@ with tab_manifest:
                     new_df = pd.read_csv(uploaded_doc)
                 else:
                     new_df = pd.read_excel(uploaded_doc)
-
-                # Normalize column names: ensure awb / barcode exists
                 col_map = {}
                 for c in new_df.columns:
                     cl = str(c).strip().lower()
-                    if cl in ("barcode", "ean13", "tracking_number", "tracking_id") and "awb" not in new_df.columns:
+                    if cl in ("barcode", "ean13", "tracking_number") and "awb" not in new_df.columns:
                         col_map[c] = "awb"
                     elif cl in ("pin", "pincode", "postal_code") and "consignee_pin" not in new_df.columns:
                         col_map[c] = "consignee_pin"
                 if col_map:
                     new_df = new_df.rename(columns=col_map)
-
                 if "awb" not in new_df.columns:
-                    st.error("Uploaded document must contain an 'awb' or 'barcode' column.")
+                    st.error("Uploaded file must have an 'awb' or 'barcode' column.")
                 else:
                     DATASET_DIR.mkdir(parents=True, exist_ok=True)
                     store_conn = sqlite3.connect(str(DB_PATH))
                     new_df.to_sql("shipments", store_conn, if_exists="replace", index=False)
                     store_conn.commit()
                     store_conn.close()
-                    new_df.to_excel(DATASET_DIR / "ean13_manifest.xlsx", index=False)
-                    new_df.to_csv(DATASET_DIR / "ean13_manifest.csv", index=False)
-                    st.success(f"✅ Successfully stored {len(new_df)} shipment records from '{uploaded_doc.name}' into active database!")
+                    st.success(f"Stored {len(new_df)} records.")
                     db_conn = get_db_connection()
-            except Exception as e:
-                st.error(f"Error processing uploaded document: {e}")
+            except Exception as exc:
+                st.error(f"Error: {exc}")
 
     if db_conn:
-        df_manifest = pd.read_sql_query("SELECT * FROM shipments", db_conn)
-        st.write(f"Total Active Registered Shipments in Database: **{len(df_manifest)}**")
-
-        # Metric Summary
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Registered Parcels", len(df_manifest))
-        cod_series = df_manifest[df_manifest["payment_mode"].astype(str).str.upper() == "COD"]["cod_amount"] if "payment_mode" in df_manifest.columns else []
-        cod_sum = pd.to_numeric(cod_series, errors="coerce").fillna(0).sum() if len(cod_series) else 0
-        c2.metric("Total COD Amount", f"₹{cod_sum:,.0f}")
-        c3.metric("Carriers", df_manifest["carrier"].nunique() if "carrier" in df_manifest.columns else 1)
-        c4.metric("Sorting Lanes", df_manifest["sorting_lane"].nunique() if "sorting_lane" in df_manifest.columns else "Auto")
-
-        search_q = st.text_input("Search Manifest (by EAN-13, Recipient, City, PIN, Hub):")
-        if search_q:
-            mask = df_manifest.apply(lambda col: col.astype(str).str.contains(search_q, case=False, regex=False)).any(axis=1)
-            df_manifest = df_manifest[mask]
-
-        st.dataframe(df_manifest, width="stretch")
-
-        # Download button
+        df = pd.read_sql_query("SELECT * FROM shipments", db_conn)
+        st.write(f"Registered shipments: **{len(df)}**")
+        q = st.text_input("Search (EAN-13, city, PIN…):")
+        if q:
+            mask = df.apply(lambda col: col.astype(str).str.contains(q, case=False, regex=False)).any(axis=1)
+            df = df[mask]
+        st.dataframe(df)
         buf = io.BytesIO()
-        df_manifest.to_excel(buf, index=False)
-        st.download_button(
-            "⬇ Download Active Manifest as Excel (.xlsx)",
-            buf.getvalue(),
-            "ean13_courier_manifest.xlsx",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        )
+        df.to_excel(buf, index=False)
+        st.download_button("⬇ Download as Excel", buf.getvalue(),
+                           "manifest.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     else:
-        st.warning("Database not connected. Please upload a manifest file above or run `generate_ean13_courier_manifest.py`.")
+        st.info("No manifest database connected. Upload a manifest above.")
 
-# -----------------------------------------------------------------------------
-# TAB 3: PIN-to-Lane Routing Table
-# -----------------------------------------------------------------------------
+# =============================================================================
+# TAB 3 – Routing table
+# =============================================================================
 with tab_routing:
-    st.subheader("Postal Sorting District & Lane Configuration")
-    st.markdown("""
-    In the Indian postal and logistics network, the first 3 digits of a 6-digit PIN code define the **Sorting District**.
-    The sorting router automates package routing by mapping PIN prefixes directly to sorting lanes and regional transit hubs:
-    """)
-    route_rows = []
-    for prefix, (lane, hub, zone) in PIN_ROUTING_TABLE.items():
-        route_rows.append({
-            "PIN Prefix (3 Digits)": f"{prefix}xxx",
-            "Sorting Lane": lane,
-            "Primary Sorting Hub": hub,
-            "Logistics Zone": zone,
-        })
-    st.table(pd.DataFrame(route_rows))
+    st.subheader("PIN-to-Lane Routing Configuration")
+    st.markdown(
+        "First 3 digits of a 6-digit Indian PIN code determine the sorting district and lane."
+    )
+    rows = [
+        {
+            "PIN Prefix": f"{prefix}xxx",
+            "Lane": lane,
+            "Hub": hub,
+            "Zone": zone,
+        }
+        for prefix, (lane, hub, zone) in PIN_ROUTING_TABLE.items()
+    ]
+    st.table(pd.DataFrame(rows))
