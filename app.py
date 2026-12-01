@@ -64,24 +64,24 @@ st.markdown(
 
     /* Hero banner */
     .hero-banner {
-        background: linear-gradient(135deg, #EFF6FF 0%, #FFFFFF 55%, #F1F5F9 100%);
-        border: 1px solid #DBEAFE;
-        border-radius: 14px;
-        padding: 1.5rem 1.75rem;
+        background: linear-gradient(135deg, #4F46E5 0%, #2563EB 52%, #0EA5E9 100%);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        border-radius: 16px;
+        padding: 1.6rem 1.85rem;
         margin-bottom: 1.25rem;
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+        box-shadow: 0 10px 28px -6px rgba(37, 99, 235, 0.28);
     }
     .hero-title {
-        font-size: 1.65rem;
+        font-size: 1.7rem;
         font-weight: 700;
-        color: #0F172A;
+        color: #FFFFFF;
         margin: 0 0 0.35rem 0;
         letter-spacing: -0.02em;
     }
     .hero-desc {
         font-size: 0.96rem;
-        color: #475569;
-        margin: 0 0 0.9rem 0;
+        color: rgba(255, 255, 255, 0.9);
+        margin: 0 0 0.95rem 0;
     }
     .hero-pills {
         display: flex;
@@ -90,13 +90,14 @@ st.markdown(
     }
     .hero-pill {
         display: inline-block;
-        padding: 0.25rem 0.7rem;
+        padding: 0.28rem 0.78rem;
         border-radius: 999px;
         font-size: 0.78rem;
         font-weight: 600;
-        background: #FFFFFF;
-        color: #1D4ED8;
-        border: 1px solid #BFDBFE;
+        background: rgba(255, 255, 255, 0.18);
+        color: #FFFFFF;
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        backdrop-filter: blur(4px);
     }
 
     /* Numbered stepper */
@@ -104,12 +105,12 @@ st.markdown(
         display: flex;
         align-items: center;
         justify-content: space-between;
-        background: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        border-radius: 12px;
-        padding: 0.85rem 1.25rem;
+        background: linear-gradient(90deg, #FFFFFF 0%, #F8FAFF 100%);
+        border: 1px solid #E0E7FF;
+        border-radius: 14px;
+        padding: 0.9rem 1.35rem;
         margin-bottom: 1.25rem;
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+        box-shadow: 0 2px 8px rgba(79, 70, 229, 0.05);
     }
     .step-item {
         display: flex;
@@ -118,17 +119,17 @@ st.markdown(
         flex: 0 0 auto;
     }
     .step-circle {
-        width: 28px;
-        height: 28px;
+        width: 30px;
+        height: 30px;
         border-radius: 999px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         font-size: 0.82rem;
         font-weight: 700;
-        border: 2px solid #CBD5E1;
-        background: #F8FAFC;
-        color: #64748B;
+        border: 2px solid #C7D2FE;
+        background: #EEF2FF;
+        color: #4F46E5;
     }
     .step-label {
         font-size: 0.88rem;
@@ -136,24 +137,27 @@ st.markdown(
         color: #64748B;
     }
     .step-done .step-circle {
-        background: #2563EB;
-        border-color: #2563EB;
+        background: linear-gradient(135deg, #4F46E5, #0EA5E9);
+        border-color: transparent;
         color: #FFFFFF;
+        box-shadow: 0 2px 8px rgba(79, 70, 229, 0.35);
     }
-    .step-done .step-label { color: #0F172A; }
+    .step-done .step-label { color: #1E1B4B; }
     .step-fail .step-circle {
-        background: #FEF3C7;
-        border-color: #D97706;
-        color: #92400E;
+        background: linear-gradient(135deg, #F59E0B, #EA580C);
+        border-color: transparent;
+        color: #FFFFFF;
+        box-shadow: 0 2px 8px rgba(245, 158, 11, 0.35);
     }
-    .step-fail .step-label { color: #92400E; }
+    .step-fail .step-label { color: #B45309; }
     .step-line {
         flex: 1 1 auto;
-        height: 2px;
+        height: 3px;
+        border-radius: 999px;
         background: #E2E8F0;
         margin: 0 0.75rem;
     }
-    .step-line-done { background: #2563EB; }
+    .step-line-done { background: linear-gradient(90deg, #4F46E5, #0EA5E9); }
 
     /* Sample grid badge slot (fixed height for uniform rows) */
     .sample-badge-slot {
@@ -165,40 +169,47 @@ st.markdown(
     }
     .sample-fail-badge {
         display: inline-block;
-        padding: 0.1rem 0.45rem;
+        padding: 0.12rem 0.5rem;
         border-radius: 999px;
         font-size: 0.68rem;
         font-weight: 600;
-        background: #FEF3C7;
-        color: #92400E;
-        border: 1px solid #FDE68A;
+        background: #FFF7ED;
+        color: #C2410C;
+        border: 1px solid #FDBA74;
     }
     .sample-grid-note {
         font-size: 0.82rem;
-        color: #64748B;
-        margin-top: 0.5rem;
+        color: #475569;
+        margin-top: 0.6rem;
+        padding: 0.5rem 0.75rem;
+        background: #FFFBEB;
+        border-left: 3px solid #F59E0B;
+        border-radius: 6px;
     }
 
     /* Result card */
     .result-card {
         background: #FFFFFF;
-        border: 1px solid #E2E8F0;
+        border: 1px solid #E0E7FF;
+        border-top: 4px solid #4F46E5;
         border-radius: 12px;
         padding: 1.35rem;
-        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
         margin-bottom: 1rem;
     }
+    .result-card-auto { border-top-color: #10B981; }
+    .result-card-review { border-top-color: #F59E0B; }
     .badge {
         display: inline-block;
-        padding: 0.3rem 0.8rem;
+        padding: 0.32rem 0.85rem;
         border-radius: 999px;
         font-size: 0.82rem;
-        font-weight: 600;
+        font-weight: 700;
         margin-bottom: 0.55rem;
     }
-    .badge-green { background: #DCFCE7; color: #166534; border: 1px solid #86EFAC; }
-    .badge-amber { background: #FEF3C7; color: #92400E; border: 1px solid #FDE68A; }
-    .badge-demo  { background: #DBEAFE; color: #1E40AF; border: 1px solid #93C5FD; font-size: 0.74rem; padding: 0.15rem 0.55rem; }
+    .badge-green { background: #D1FAE5; color: #065F46; border: 1px solid #34D399; }
+    .badge-amber { background: #FEF3C7; color: #92400E; border: 1px solid #FBBF24; }
+    .badge-demo  { background: #E0E7FF; color: #3730A3; border: 1px solid #A5B4FC; font-size: 0.74rem; padding: 0.15rem 0.55rem; }
     .reason-line {
         font-size: 0.9rem;
         color: #334155;
@@ -287,19 +298,20 @@ st.markdown(
     /* Info card & footer */
     .info-card {
         background: #FFFFFF;
-        border: 1px solid #E2E8F0;
+        border: 1px solid #E0E7FF;
         border-radius: 12px;
         padding: 1.25rem 1.4rem;
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+        box-shadow: 0 2px 8px rgba(79, 70, 229, 0.04);
     }
     .footer-banner {
         margin-top: 2rem;
-        padding: 0.85rem 1rem;
+        padding: 0.9rem 1rem;
         border-radius: 10px;
-        background: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        color: #475569;
+        background: linear-gradient(90deg, #EEF2FF 0%, #F0F9FF 100%);
+        border: 1px solid #C7D2FE;
+        color: #3730A3;
         font-size: 0.82rem;
+        font-weight: 500;
         text-align: center;
     }
 
@@ -588,11 +600,11 @@ def render_result_card(res: dict, model_thr: float) -> None:
     thr_pct = max(0.0, min(100.0, model_thr * 100.0))
     if score is not None:
         score_pct = max(0.0, min(100.0, float(score) * 100.0))
-        bar_color = "#16A34A" if score >= model_thr else "#D97706"
+        bar_bg = "linear-gradient(90deg, #10B981, #06B6D4)" if score >= model_thr else "linear-gradient(90deg, #F59E0B, #EF4444)"
         cons_readout = f"{score:.3f} (threshold {model_thr:.2f})"
     else:
         score_pct = 0.0
-        bar_color = "#94A3B8"
+        bar_bg = "#94A3B8"
         cons_readout = f"N/A on direct/enhanced path (threshold {model_thr:.2f})"
 
     cons_html = (
@@ -602,15 +614,16 @@ def render_result_card(res: dict, model_thr: float) -> None:
         f"<span>{cons_readout}</span>"
         "</div>"
         '<div class="cons-track">'
-        f'<div class="cons-fill" style="width:{score_pct:.1f}%;background:{bar_color};"></div>'
+        f'<div class="cons-fill" style="width:{score_pct:.1f}%;background:{bar_bg};"></div>'
         f'<div class="cons-marker" style="left:{thr_pct:.1f}%;" title="Threshold {model_thr:.2f}"></div>'
         "</div>"
         "</div>"
     )
 
+    card_cls = "result-card result-card-auto" if is_auto_route else "result-card result-card-review"
     st.markdown(
         f"""
-        <div class="result-card">
+        <div class="{card_cls}">
             {badge_html}
             <div class="reason-line">{reason_text}</div>
             <div class="value-label">{value_label}</div>
