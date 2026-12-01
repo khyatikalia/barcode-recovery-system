@@ -1,4 +1,4 @@
-"""Streamlit AppTest for app.py: loads the app and checks it renders without exceptions.
+"""Streamlit AppTest for app.py: loads the app, scans samples, and verifies routing UI.
 
 Run from repo root:
     python3 -m unittest discover -s tests
@@ -26,12 +26,46 @@ class TestAppStreamlit(unittest.TestCase):
         self.assertFalse(at.exception, f"App raised exception on initial load: {at.exception}")
         self.assertTrue(len(at.markdown) > 0)
 
-        # Click three sample thumbnails (sample_03, sample_07 known failure, sample_12)
-        for btn_key in ("sample_btn_2", "sample_btn_6", "sample_btn_11"):
-            matching = [b for b in at.button if b.key == btn_key]
-            self.assertTrue(matching, f"Missing button {btn_key}")
-            matching[0].click().run()
-            self.assertFalse(at.exception, f"App raised exception on {btn_key}: {at.exception}")
+        # 1. Auto-routed sample (#03): shows Routing (DEMO) fields
+        btn_03 = [b for b in at.button if b.key == "sample_btn_2"]
+        self.assertTrue(btn_03, "Missing button sample_btn_2")
+        btn_03[0].click().run()
+        self.assertFalse(at.exception, f"App raised exception on sample_btn_2: {at.exception}")
+        md_03 = "\n".join(m.value for m in at.markdown)
+        self.assertIn("AUTO-ROUTE", md_03)
+        self.assertIn("Routing (DEMO)", md_03)
+        self.assertIn("Pickup:", md_03)
+        self.assertIn("Route code:", md_03)
+        self.assertIn("Destination city:", md_03)
+        self.assertIn("Destination hub:", md_03)
+
+        # 2. Manual-review sample (#07 known failure): shows unverified candidate, NO routing details
+        btn_07 = [b for b in at.button if b.key == "sample_btn_6"]
+        self.assertTrue(btn_07, "Missing button sample_btn_6")
+        btn_07[0].click().run()
+        self.assertFalse(at.exception, f"App raised exception on sample_btn_6: {at.exception}")
+        md_07 = "\n".join(m.value for m in at.markdown)
+        self.assertIn("MANUAL REVIEW", md_07)
+        self.assertIn("Candidate value (not verified)", md_07)
+        self.assertNotIn("Routing (DEMO)", md_07)
+        self.assertNotIn("Pickup:", md_07)
+
+        # 3. Unreadable manual-review sample (#12): NO routing details
+        btn_12 = [b for b in at.button if b.key == "sample_btn_11"]
+        self.assertTrue(btn_12, "Missing button sample_btn_11")
+        btn_12[0].click().run()
+        self.assertFalse(at.exception, f"App raised exception on sample_btn_11: {at.exception}")
+        md_12 = "\n".join(m.value for m in at.markdown)
+        self.assertIn("MANUAL REVIEW", md_12)
+        self.assertNotIn("Routing (DEMO)", md_12)
+
+        # 4. Scan log populated (3 scans) and clears cleanly
+        self.assertEqual(len(at.session_state["scan_log"]), 3)
+        clear_btn = [b for b in at.button if b.key == "clear_scan_log"]
+        self.assertTrue(clear_btn, "Missing clear_scan_log button")
+        clear_btn[0].click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual(len(at.session_state["scan_log"]), 0)
 
 
 if __name__ == "__main__":

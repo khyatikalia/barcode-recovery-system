@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import sqlite3
 import urllib.request
 from pathlib import Path
@@ -295,6 +296,40 @@ st.markdown(
         border-radius: 1px;
     }
 
+    /* Routing box inside result card */
+    .routing-box {
+        margin-top: 0.9rem;
+        padding: 0.85rem 1rem;
+        border-radius: 10px;
+        background: #F0FDF4;
+        border: 1px solid #BBF7D0;
+        color: #14532D;
+    }
+    .routing-title {
+        font-size: 0.78rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #166534;
+        margin-bottom: 0.45rem;
+    }
+    .routing-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.4rem 1rem;
+        font-size: 0.86rem;
+        margin-bottom: 0.55rem;
+    }
+    .routing-flow {
+        font-size: 0.85rem;
+        font-weight: 600;
+        color: #065F46;
+        background: #FFFFFF;
+        border: 1px solid #A7F3D0;
+        border-radius: 8px;
+        padding: 0.45rem 0.75rem;
+    }
+
     /* Info card & footer */
     .info-card {
         background: #FFFFFF;
@@ -419,6 +454,59 @@ def get_model():
 # ---------------------------------------------------------------------------
 # In-memory DEMO SQLite manifest
 # ---------------------------------------------------------------------------
+DEMO_CITIES = [
+    ("110001", "New Delhi", "Delhi NCR Hub"),
+    ("400001", "Mumbai", "Mumbai Central Hub"),
+    ("560001", "Bengaluru", "Bengaluru Sorting Hub"),
+    ("600001", "Chennai", "Chennai Sorting Hub"),
+    ("700001", "Kolkata", "Kolkata Sorting Hub"),
+    ("500001", "Hyderabad", "Hyderabad Sorting Hub"),
+    ("411001", "Pune", "Pune Sorting Hub"),
+    ("380001", "Ahmedabad", "Ahmedabad Sorting Hub"),
+    ("302001", "Jaipur", "Jaipur Sorting Hub"),
+]
+DEMO_CARRIERS = ["SwiftPost (DEMO)", "MetroFreight (DEMO)", "AeroParcel (DEMO)"]
+DEMO_SAMPLE_AWBS = [
+    "5901234567817",
+    "4006381333931",
+    "1234567890111",
+    "8900000000111",
+    "5001234567951",
+    "3001234567830",
+    "2000000000268",
+    "1000000000139",
+    "0012345678974",
+    "0999999999924",
+    "8000000000057",
+    "7000000000034",
+]
+
+
+def _build_demo_record(idx: int, awb: str) -> tuple:
+    rng = random.Random(f"2026:{awb}")
+    pin, city, hub = rng.choice(DEMO_CITIES)
+    zone = rng.choice(["A", "B", "C", "D"])
+    aisle = rng.randint(1, 8)
+    bay = rng.randint(1, 24)
+    pickup_location = f"Zone {zone}, Aisle {aisle}, Bay {bay}"
+    city_code = city[:3].upper()
+    route_code = f"DEMO-{city_code}-{pin[:3]}-{zone}{aisle:02d}"
+    carrier = rng.choice(DEMO_CARRIERS)
+    order_id = f"ORD-{1001 + idx}"
+    return (
+        awb,
+        pickup_location,
+        city,
+        hub,
+        route_code,
+        city,
+        pin,
+        carrier,
+        order_id,
+        "DEMO",
+    )
+
+
 @st.cache_resource
 def get_demo_db():
     conn = sqlite3.connect(":memory:", check_same_thread=False)
@@ -426,31 +514,24 @@ def get_demo_db():
         """
         CREATE TABLE shipments (
             awb TEXT PRIMARY KEY,
-            carrier TEXT NOT NULL,
-            order_id TEXT NOT NULL,
+            pickup_location TEXT NOT NULL,
+            destination_city TEXT NOT NULL,
+            destination_hub TEXT NOT NULL,
+            route_code TEXT NOT NULL,
             consignee_city TEXT NOT NULL,
             consignee_pin TEXT NOT NULL,
+            carrier TEXT NOT NULL,
+            order_id TEXT NOT NULL,
             mode TEXT NOT NULL
         )
         """
     )
-    demo_records = [
-        ("5901234567817", "SwiftPost (DEMO)", "ORD-1001", "New Delhi", "110001", "DEMO"),
-        ("4006381333931", "SwiftPost (DEMO)", "ORD-1002", "Mumbai", "400001", "DEMO"),
-        ("1234567890111", "MetroFreight (DEMO)", "ORD-1003", "Bengaluru", "560001", "DEMO"),
-        ("8900000000111", "MetroFreight (DEMO)", "ORD-1004", "Chennai", "600001", "DEMO"),
-        ("5001234567951", "AeroParcel (DEMO)", "ORD-1005", "Kolkata", "700001", "DEMO"),
-        ("3001234567830", "AeroParcel (DEMO)", "ORD-1006", "Hyderabad", "500001", "DEMO"),
-        ("2000000000268", "SwiftPost (DEMO)", "ORD-1007", "Pune", "411001", "DEMO"),
-        ("1000000000139", "MetroFreight (DEMO)", "ORD-1008", "Ahmedabad", "380001", "DEMO"),
-        ("0012345678974", "AeroParcel (DEMO)", "ORD-1009", "Jaipur", "302001", "DEMO"),
-        ("0999999999924", "SwiftPost (DEMO)", "ORD-1010", "Lucknow", "226001", "DEMO"),
-        ("8000000000057", "MetroFreight (DEMO)", "ORD-1011", "Kochi", "682001", "DEMO"),
-        ("7000000000034", "AeroParcel (DEMO)", "ORD-1012", "Indore", "452001", "DEMO"),
-    ]
+    demo_records = [_build_demo_record(i, awb) for i, awb in enumerate(DEMO_SAMPLE_AWBS)]
     conn.executemany(
-        "INSERT INTO shipments (awb, carrier, order_id, consignee_city, consignee_pin, mode) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO shipments "
+        "(awb, pickup_location, destination_city, destination_hub, route_code, "
+        "consignee_city, consignee_pin, carrier, order_id, mode) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         demo_records,
     )
     conn.commit()
@@ -620,6 +701,26 @@ def render_result_card(res: dict, model_thr: float) -> None:
         "</div>"
     )
 
+    routing_html = ""
+    if is_auto_route:
+        shipment = res.get("shipment") or {}
+        pickup_loc = shipment.get("pickup_location", "DEMO Pickup")
+        dest_city = shipment.get("destination_city", route.get("region", "—"))
+        dest_hub = shipment.get("destination_hub", route.get("hub", "—"))
+        route_code = shipment.get("route_code", f"DEMO-{route.get('pin_prefix', '000')}")
+        routing_html = (
+            '<div class="routing-box">'
+            '<div class="routing-title">Routing (DEMO)</div>'
+            '<div class="routing-grid">'
+            f'<div><strong>Pickup:</strong> {pickup_loc}</div>'
+            f'<div><strong>Route code:</strong> {route_code}</div>'
+            f'<div><strong>Destination city:</strong> {dest_city} ({route["pin"]})</div>'
+            f'<div><strong>Destination hub:</strong> {dest_hub}</div>'
+            "</div>"
+            f'<div class="routing-flow">{pickup_loc} → {dest_hub} → {dest_city}</div>'
+            "</div>"
+        )
+
     card_cls = "result-card result-card-auto" if is_auto_route else "result-card result-card-review"
     st.markdown(
         f"""
@@ -631,6 +732,7 @@ def render_result_card(res: dict, model_thr: float) -> None:
             <div class="path-line"><strong>Path used:</strong> {SOURCE_LABELS.get(source, "Unreadable")}</div>
             {chips_html}
             {cons_html}
+            {routing_html}
         </div>
         """,
         unsafe_allow_html=True,
@@ -679,6 +781,7 @@ with tab_scan:
 
     img_bgr = None
     scan_res = None
+    scan_source_id = None
 
     with col_in:
         st.subheader("Input")
@@ -710,6 +813,7 @@ with tab_scan:
                                 st.markdown('<div class="sample-badge-slot"></div>', unsafe_allow_html=True)
                             if st.button(f"#{idx + 1:02d}", key=f"sample_btn_{idx}", width="stretch"):
                                 st.session_state["selected_sample"] = str(p)
+                                st.session_state["scan_trigger"] = st.session_state.get("scan_trigger", 0) + 1
 
                 st.markdown(
                     '<div class="sample-grid-note">'
@@ -724,6 +828,7 @@ with tab_scan:
                     chosen_path = Path(selected)
                     if chosen_path.is_file():
                         img_bgr = cv2.imread(str(chosen_path))
+                        scan_source_id = f"sample:{chosen_path.name}:{st.session_state.get('scan_trigger', 0)}"
                         if img_bgr is None:
                             st.error(f"Could not read sample file: {chosen_path.name}")
 
@@ -733,20 +838,38 @@ with tab_scan:
                 type=["png", "jpg", "jpeg"],
             )
             if up is not None:
-                img_bgr, err = _decode_upload_bytes(up.read())
+                raw_bytes = up.read()
+                img_bgr, err = _decode_upload_bytes(raw_bytes)
+                scan_source_id = f"upload:{up.name}:{len(raw_bytes)}"
                 if err:
                     st.error(err)
 
         else:
             cam = st.camera_input("Capture barcode with webcam or phone camera")
             if cam is not None:
-                img_bgr, err = _decode_upload_bytes(cam.read())
+                raw_bytes = cam.read()
+                img_bgr, err = _decode_upload_bytes(raw_bytes)
+                scan_source_id = f"camera:{len(raw_bytes)}"
                 if err:
                     st.error(err)
 
     if img_bgr is not None:
         try:
             scan_res = run_pipeline(img_bgr, model=model, device=device, db_manifest=db_conn)
+            if "scan_log" not in st.session_state:
+                st.session_state["scan_log"] = []
+            if scan_source_id and st.session_state.get("_last_logged_source") != scan_source_id:
+                st.session_state["_last_logged_source"] = scan_source_id
+                is_auto = scan_res.get("status") == "accepted" and scan_res.get("route") is not None
+                ship = scan_res.get("shipment") or {}
+                st.session_state["scan_log"].append(
+                    {
+                        "Value": scan_res.get("value") or scan_res.get("candidate") or "—",
+                        "Path": SOURCE_LABELS.get(scan_res.get("source"), "Unreadable"),
+                        "Decision": "Auto-route" if is_auto else "Manual review",
+                        "Destination": f"{ship.get('destination_city')} ({ship.get('route_code')})" if is_auto else "—",
+                    }
+                )
         except Exception as exc:
             scan_res = None
             with col_res:
@@ -762,15 +885,30 @@ with tab_scan:
         elif scan_res is not None:
             render_result_card(scan_res, model_thr)
 
+    st.markdown("---")
+    log_col1, log_col2 = st.columns([4, 1])
+    log_col1.subheader("Scan log (session)")
+    if log_col2.button("Clear scan log", key="clear_scan_log", width="stretch"):
+        st.session_state["scan_log"] = []
+    scan_log = st.session_state.get("scan_log", [])
+    if scan_log:
+        st.dataframe(pd.DataFrame(scan_log), width="stretch", hide_index=True)
+    else:
+        st.caption("No scans recorded in this session yet.")
+
 with tab_manifest:
     st.markdown(
         '<div class="info-card">'
         '<h3 style="margin-top:0;">Courier Routing Manifest <span class="badge badge-demo">DEMO</span></h3>'
-        '<p style="color:#475569;font-size:0.9rem;">In-memory SQLite demo manifest created at startup (no disk writes).</p>'
+        '<p style="color:#475569;font-size:0.9rem;">In-memory SQLite demo manifest with deterministic pickup and destination routes (no disk writes).</p>'
         "</div>",
         unsafe_allow_html=True,
     )
-    df_manifest = pd.read_sql_query("SELECT * FROM shipments", db_conn)
+    df_manifest = pd.read_sql_query(
+        "SELECT awb, pickup_location, destination_city, destination_hub, route_code, "
+        "consignee_pin, carrier, order_id, mode FROM shipments",
+        db_conn,
+    )
     st.dataframe(df_manifest, width="stretch", hide_index=True)
 
     st.markdown("#### PIN-to-Lane Routing Table (DEMO)")
