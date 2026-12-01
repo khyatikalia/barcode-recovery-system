@@ -24,14 +24,14 @@ class TestAppStreamlit(unittest.TestCase):
         at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
         at.run()
         self.assertFalse(at.exception, f"App raised exception on initial load: {at.exception}")
-        self.assertTrue(len(at.title) > 0)
+        self.assertTrue(len(at.markdown) > 0)
 
-        # Click three sample thumbnails (including sample_07 known failure case)
-        for btn_key in ("sample_btn_2", "sample_btn_4", "sample_btn_6"):
+        # Click three sample thumbnails (sample_03, sample_07 known failure, sample_12)
+        for btn_key in ("sample_btn_2", "sample_btn_6", "sample_btn_11"):
             matching = [b for b in at.button if b.key == btn_key]
-            if matching:
-                matching[0].click().run()
-                self.assertFalse(at.exception, f"App raised exception on {btn_key}: {at.exception}")
+            self.assertTrue(matching, f"Missing button {btn_key}")
+            matching[0].click().run()
+            self.assertFalse(at.exception, f"App raised exception on {btn_key}: {at.exception}")
 
 
 if __name__ == "__main__":
