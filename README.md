@@ -99,3 +99,19 @@ From the repo root:
 ```bash
 python3 -m unittest discover -s tests
 ```
+
+## Live Demo
+
+- **Demo URL:** `https://<your-app-name>.streamlit.app` *(replace with your deployed Streamlit Community Cloud URL)*
+
+### Deploying to Streamlit Community Cloud
+
+1. **Host the frozen weights**: Upload `models/frozen/unet_v2_final.pt` (SHA-256: `306f77683fe4502ba60cf452821c282e2d4075939e48c0b59f3ba99b16f356f7`, 20.6 MB) to a GitHub Release on your repository and copy its direct download URL.
+2. **Create the Streamlit app**: In [Streamlit Community Cloud](https://share.streamlit.io/), connect your repo on branch `main`, set:
+   - **Main file path:** `app.py`
+   - **Requirements file:** `requirements-deploy.txt` (CPU-only PyTorch + `opencv-python-headless`, Python 3.9–3.12)
+3. **Configure `MODEL_URL`**: In the app's **Settings → Secrets**, add:
+   ```toml
+   MODEL_URL = "https://github.com/<owner>/<repo>/releases/download/<tag>/unet_v2_final.pt"
+   ```
+   At startup, `app.py` reads `MODEL_PATH` (default `models/frozen/unet_v2_final.pt`). If the file is missing, it downloads from `MODEL_URL` (via `os.environ` or `st.secrets`) and verifies the SHA-256 checksum against `results/freeze.json` before loading.
