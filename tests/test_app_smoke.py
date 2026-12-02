@@ -76,6 +76,37 @@ class TestAppStreamlit(unittest.TestCase):
         self.assertIn("Direct ZXing", captions)
         self.assertIn("U-Net ML Model", captions)
 
+    def test_excel_manifest_normalization_and_lookup(self):
+        import io
+        import pandas as pd
+        from app import build_manifest_db_from_df, normalize_manifest_df
+        from generate_barcodes import render_ean13
+        from pipeline import run_pipeline
+
+        df_raw = pd.DataFrame([
+            {
+                "barcode": 8901234567890,
+                "pin": 560001,
+                "city": "Bengaluru",
+                "hub": "Bengaluru Sorting Hub",
+                "pickup": "Zone A, Aisle 2, Bay 9",
+                "custom_notes": "Handle with care",
+            }
+        ])
+        buf = io.BytesIO()
+        df_raw.to_excel(buf, index=False)
+        buf.seek(0)
+        df_loaded = pd.read_excel(buf)
+        norm = normalize_manifest_df(df_loaded)
+        conn = build_manifest_db_from_df(norm)
+
+        img = render_ean13("890123456789", size=(384, 128))
+        res = run_pipeline(img, model=None, device="cpu", db_manifest=conn)
+        self.assertEqual(res["status"], "accepted")
+        self.assertTrue(res["db_verified"])
+        self.assertEqual(res["shipment"]["custom_notes"], "Handle with care")
+        self.assertEqual(res["shipment"]["pickup_location"], "Zone A, Aisle 2, Bay 9")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

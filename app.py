@@ -6,6 +6,8 @@ Run with:
 from __future__ import annotations
 
 import hashlib
+import html
+import io
 import json
 import os
 import random
@@ -594,6 +596,70 @@ def get_demo_db():
     return conn
 
 
+def _clean_code_str(val, zfill_len: int | None = None) -> str:
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return ""
+    s = str(val).strip()
+    if s.endswith(".0") and s[:-2].isdigit():
+        s = s[:-2]
+    if zfill_len and s.isdigit() and len(s) < zfill_len:
+        s = s.zfill(zfill_len)
+    return s
+
+
+def normalize_manifest_df(raw_df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize uploaded Excel/CSV column names and barcode/PIN formatting in memory."""
+    if raw_df is None or raw_df.empty:
+        raise ValueError("Uploaded manifest has no rows.")
+
+    df = raw_df.copy()
+    col_map = {}
+    existing_lower = {str(c).strip().lower(): c for c in df.columns}
+    for orig_col in df.columns:
+        cl = str(orig_col).strip().lower()
+        if cl in ("barcode", "ean13", "ean", "ean_13", "tracking_number", "tracking_id") and "awb" not in existing_lower:
+            col_map[orig_col] = "awb"
+            existing_lower["awb"] = orig_col
+        elif cl in ("pin", "pincode", "postal_code", "zip") and "consignee_pin" not in existing_lower:
+            col_map[orig_col] = "consignee_pin"
+            existing_lower["consignee_pin"] = orig_col
+        elif cl in ("pickup", "pickup_loc") and "pickup_location" not in existing_lower:
+            col_map[orig_col] = "pickup_location"
+            existing_lower["pickup_location"] = orig_col
+        elif cl in ("city", "dest_city") and "destination_city" not in existing_lower:
+            col_map[orig_col] = "destination_city"
+            existing_lower["destination_city"] = orig_col
+        elif cl in ("hub", "dest_hub") and "destination_hub" not in existing_lower:
+            col_map[orig_col] = "destination_hub"
+            existing_lower["destination_hub"] = orig_col
+        elif cl in ("route", "lane_code") and "route_code" not in existing_lower:
+            col_map[orig_col] = "route_code"
+            existing_lower["route_code"] = orig_col
+
+    if col_map:
+        df = df.rename(columns=col_map)
+
+    if "awb" not in df.columns:
+        raise ValueError("Uploaded Excel/CSV must include an 'awb' or 'barcode' column.")
+
+    df["awb"] = df["awb"].apply(lambda v: _clean_code_str(v, zfill_len=13))
+    df = df[df["awb"] != ""].drop_duplicates(subset=["awb"], keep="first").reset_index(drop=True)
+    if df.empty:
+        raise ValueError("No valid barcode/AWB rows found in uploaded file.")
+
+    if "consignee_pin" in df.columns:
+        df["consignee_pin"] = df["consignee_pin"].apply(lambda v: _clean_code_str(v, zfill_len=6))
+    return df
+
+
+def build_manifest_db_from_df(df: pd.DataFrame) -> sqlite3.Connection:
+    """Create an in-memory SQLite shipments database from a normalized DataFrame."""
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    df.to_sql("shipments", conn, if_exists="replace", index=False)
+    conn.commit()
+    return conn
+
+
 # ---------------------------------------------------------------------------
 # Helpers: stepper state, honest messaging, upload decoding, result card
 # ---------------------------------------------------------------------------
@@ -765,34 +831,57 @@ def render_result_card(
     routing_html = ""
     if is_auto_route:
         shipment = res.get("shipment") or {}
-        pickup_loc = shipment.get("pickup_location", "DEMO Pickup")
-        dest_city = shipment.get("destination_city", route.get("region", "—"))
-        dest_hub = shipment.get("destination_hub", route.get("hub", "—"))
-        route_code = shipment.get("route_code", f"DEMO-{route.get('pin_prefix', '000')}")
+        esc = lambda v: html.escape(str(v)) if v not in (None, "") else "—"
+        pickup_loc = shipment.get("pickup_location") or "—"
+        dest_city = shipment.get("destination_city") or shipment.get("consignee_city") or route.get("region", "—")
+        dest_hub = shipment.get("destination_hub") or route.get("hub", "—")
+        route_code = shipment.get("route_code") or f"ROUTE-{route.get('pin_prefix', '000')}"
         pay_mode = shipment.get("payment_mode", "PREPAID")
         cod_amt = shipment.get("cod_amount", 0)
-        pay_str = f"COD (INR {cod_amt})" if pay_mode == "COD" else pay_mode
+        pay_str = f"COD (INR {cod_amt})" if str(pay_mode).upper() == "COD" else pay_mode
+        manifest_tag = "DEMO" if str(shipment.get("mode", "")).upper() == "DEMO" else "EXCEL"
+
+        standard_keys = {
+            "awb", "pickup_location", "destination_city", "destination_hub", "route_code",
+            "consignee_city", "consignee_state", "consignee_pin", "carrier", "order_id",
+            "weight_kg", "contents", "payment_mode", "cod_amount", "ship_date",
+            "shipper_name", "shipper_city", "shipper_pin", "consignee_name",
+            "consignee_phone", "consignee_address", "mode",
+        }
+        extra_items = [
+            f'<div><strong>{esc(k)}:</strong> {esc(v)}</div>'
+            for k, v in shipment.items()
+            if k not in standard_keys and v not in (None, "")
+        ]
+        extra_html = (
+            '<div class="routing-title" style="margin-top:0.85rem;">Additional Excel Fields</div>'
+            f'<div class="routing-grid">{"".join(extra_items)}</div>'
+            if extra_items
+            else ""
+        )
+
         routing_html = (
             '<div class="routing-box">'
-            '<div class="routing-title">Routing (DEMO)</div>'
+            f'<div class="routing-title">Routing ({manifest_tag})</div>'
             '<div class="routing-grid">'
-            f'<div><strong>Pickup:</strong> {pickup_loc}</div>'
-            f'<div><strong>Route code:</strong> {route_code}</div>'
-            f'<div><strong>Destination city:</strong> {dest_city} ({route["pin"]})</div>'
-            f'<div><strong>Destination hub:</strong> {dest_hub}</div>'
+            f'<div><strong>Pickup:</strong> {esc(pickup_loc)}</div>'
+            f'<div><strong>Route code:</strong> {esc(route_code)}</div>'
+            f'<div><strong>Destination city:</strong> {esc(dest_city)} ({esc(route["pin"])})</div>'
+            f'<div><strong>Destination hub:</strong> {esc(dest_hub)}</div>'
             "</div>"
-            f'<div class="routing-flow">{pickup_loc} → {dest_hub} → {dest_city}</div>'
-            '<div class="routing-title" style="margin-top:0.85rem;">Shipment Dispatch Details (DEMO)</div>'
+            f'<div class="routing-flow">{esc(pickup_loc)} → {esc(dest_hub)} → {esc(dest_city)}</div>'
+            f'<div class="routing-title" style="margin-top:0.85rem;">Shipment Dispatch Details ({manifest_tag})</div>'
             '<div class="routing-grid">'
-            f'<div><strong>Courier:</strong> {shipment.get("carrier", "—")}</div>'
-            f'<div><strong>Order ID:</strong> {shipment.get("order_id", "—")}</div>'
-            f'<div><strong>Weight / Contents:</strong> {shipment.get("weight_kg", "—")} kg · {shipment.get("contents", "—")}</div>'
-            f'<div><strong>Payment / Date:</strong> {pay_str} · {shipment.get("ship_date", "—")}</div>'
-            f'<div><strong>Origin:</strong> {shipment.get("shipper_name", "—")} ({shipment.get("shipper_city", "—")} - {shipment.get("shipper_pin", "—")})</div>'
-            f'<div><strong>Consignee:</strong> {shipment.get("consignee_name", "—")} ({shipment.get("consignee_phone", "—")})</div>'
+            f'<div><strong>Courier:</strong> {esc(shipment.get("carrier"))}</div>'
+            f'<div><strong>Order ID:</strong> {esc(shipment.get("order_id"))}</div>'
+            f'<div><strong>Weight / Contents:</strong> {esc(shipment.get("weight_kg"))} kg · {esc(shipment.get("contents"))}</div>'
+            f'<div><strong>Payment / Date:</strong> {esc(pay_str)} · {esc(shipment.get("ship_date"))}</div>'
+            f'<div><strong>Origin:</strong> {esc(shipment.get("shipper_name"))} ({esc(shipment.get("shipper_city"))} - {esc(shipment.get("shipper_pin"))})</div>'
+            f'<div><strong>Consignee:</strong> {esc(shipment.get("consignee_name"))} ({esc(shipment.get("consignee_phone"))})</div>'
             "</div>"
             f'<div style="font-size:0.82rem;color:#14532D;"><strong>Delivery Address:</strong> '
-            f'{shipment.get("consignee_address", "—")}, {shipment.get("consignee_state", "—")} - {route["pin"]}</div>'
+            f'{esc(shipment.get("consignee_address"))}, {esc(shipment.get("consignee_state"))} - {esc(route["pin"])}</div>'
+            f"{extra_html}"
             "</div>"
         )
 
@@ -858,7 +947,13 @@ st.markdown(
 
 model, device = get_model()
 model_thr = float(getattr(model, "min_consistency", DEFAULT_MIN_SCORE))
-db_conn = get_demo_db()
+custom_df = st.session_state.get("custom_manifest_df")
+if custom_df is not None:
+    db_conn = build_manifest_db_from_df(custom_df)
+    active_manifest_label = f"Uploaded Excel/CSV ({len(custom_df)} rows)"
+else:
+    db_conn = get_demo_db()
+    active_manifest_label = "DEMO (12 rows)"
 
 # ---------------------------------------------------------------------------
 # Tabs
@@ -875,7 +970,7 @@ with tab_scan:
 
     with col_in:
         st.subheader("Input")
-        st.caption(f"Connected: Direct ZXing + OpenCV CLAHE + U-Net ML Model ({device})")
+        st.caption(f"Connected: Direct ZXing + OpenCV CLAHE + U-Net ML Model ({device}) · Manifest: {active_manifest_label}")
         input_mode = st.radio(
             "Input method",
             ["Sample library", "Upload image", "Camera"],
@@ -1012,25 +1107,71 @@ with tab_scan:
         st.caption("No scans recorded in this session yet.")
 
 with tab_manifest:
+    is_custom_manifest = st.session_state.get("custom_manifest_df") is not None
+    badge_txt = "UPLOADED" if is_custom_manifest else "DEMO"
     st.markdown(
         '<div class="info-card">'
-        '<h3 style="margin-top:0;">Courier Routing Manifest <span class="badge badge-demo">DEMO</span></h3>'
-        '<p style="color:#475569;font-size:0.9rem;">In-memory SQLite demo manifest with deterministic pickup, routing, and shipment dispatch details (no disk writes).</p>'
+        f'<h3 style="margin-top:0;">Courier Routing Manifest <span class="badge badge-demo">{badge_txt}</span></h3>'
+        '<p style="color:#475569;font-size:0.9rem;">Upload an Excel (.xlsx/.xls) or CSV manifest in memory to look up scanned barcodes and display all shipment details (no disk writes).</p>'
         "</div>",
         unsafe_allow_html=True,
     )
-    df_manifest = pd.read_sql_query(
-        "SELECT awb, pickup_location, destination_city, destination_hub, route_code, "
-        "consignee_pin, carrier, order_id, weight_kg, contents, payment_mode, cod_amount, "
-        "ship_date, consignee_name, mode FROM shipments",
-        db_conn,
-    )
+
+    up_col, tpl_col, rst_col = st.columns([2.2, 1.1, 0.9])
+    with up_col:
+        uploaded_manifest = st.file_uploader(
+            "Upload Excel or CSV manifest (must include 'awb' or 'barcode' column):",
+            type=["xlsx", "xls", "csv"],
+            key="manifest_file_upload",
+        )
+        if uploaded_manifest is not None:
+            raw_m = uploaded_manifest.read()
+            m_digest = hashlib.sha256(raw_m).hexdigest()[:12]
+            if st.session_state.get("_last_manifest_digest") != m_digest:
+                try:
+                    if uploaded_manifest.name.lower().endswith(".csv"):
+                        raw_df = pd.read_csv(io.BytesIO(raw_m))
+                    else:
+                        raw_df = pd.read_excel(io.BytesIO(raw_m))
+                    norm_df = normalize_manifest_df(raw_df)
+                    st.session_state["custom_manifest_df"] = norm_df
+                    st.session_state["_last_manifest_digest"] = m_digest
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not load manifest file: {exc}")
+
+    with tpl_col:
+        st.write("")
+        st.write("")
+        demo_tpl_df = pd.read_sql_query("SELECT * FROM shipments", get_demo_db())
+        tpl_buf = io.BytesIO()
+        demo_tpl_df.to_excel(tpl_buf, index=False)
+        st.download_button(
+            "Download Excel Template",
+            data=tpl_buf.getvalue(),
+            file_name="barcode_manifest_template.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+        )
+
+    with rst_col:
+        st.write("")
+        st.write("")
+        if is_custom_manifest and st.button("Reset to DEMO", key="reset_demo_manifest", width="stretch"):
+            st.session_state.pop("custom_manifest_df", None)
+            st.session_state.pop("_last_manifest_digest", None)
+            st.rerun()
+
+    df_manifest = pd.read_sql_query("SELECT * FROM shipments", db_conn)
 
     m_col1, m_col2, m_col3, m_col4 = st.columns(4)
-    m_col1.metric("Registered Parcels (DEMO)", len(df_manifest))
-    m_col2.metric("Total COD (DEMO)", f"INR {int(df_manifest['cod_amount'].sum()):,}")
-    m_col3.metric("Carriers", int(df_manifest["carrier"].nunique()))
-    m_col4.metric("Destination Hubs", int(df_manifest["destination_hub"].nunique()))
+    m_col1.metric(f"Registered Parcels ({badge_txt})", len(df_manifest))
+    cod_total = int(pd.to_numeric(df_manifest["cod_amount"], errors="coerce").fillna(0).sum()) if "cod_amount" in df_manifest.columns else 0
+    m_col2.metric("Total COD", f"INR {cod_total:,}")
+    carriers_n = int(df_manifest["carrier"].nunique()) if "carrier" in df_manifest.columns else 0
+    m_col3.metric("Carriers", carriers_n)
+    hubs_n = int(df_manifest["destination_hub"].nunique()) if "destination_hub" in df_manifest.columns else 0
+    m_col4.metric("Destination Hubs", hubs_n)
 
     search_q = st.text_input("Search manifest (AWB, city, hub, recipient, PIN):", key="manifest_search")
     if search_q:
