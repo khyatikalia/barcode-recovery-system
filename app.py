@@ -456,17 +456,36 @@ def get_model():
 # In-memory DEMO SQLite manifest
 # ---------------------------------------------------------------------------
 DEMO_CITIES = [
-    ("110001", "New Delhi", "Delhi NCR Hub"),
-    ("400001", "Mumbai", "Mumbai Central Hub"),
-    ("560001", "Bengaluru", "Bengaluru Sorting Hub"),
-    ("600001", "Chennai", "Chennai Sorting Hub"),
-    ("700001", "Kolkata", "Kolkata Sorting Hub"),
-    ("500001", "Hyderabad", "Hyderabad Sorting Hub"),
-    ("411001", "Pune", "Pune Sorting Hub"),
-    ("380001", "Ahmedabad", "Ahmedabad Sorting Hub"),
-    ("302001", "Jaipur", "Jaipur Sorting Hub"),
+    ("110001", "New Delhi", "Delhi NCR Hub", "Delhi NCR"),
+    ("400001", "Mumbai", "Mumbai Central Hub", "Maharashtra"),
+    ("560001", "Bengaluru", "Bengaluru Sorting Hub", "Karnataka"),
+    ("600001", "Chennai", "Chennai Sorting Hub", "Tamil Nadu"),
+    ("700001", "Kolkata", "Kolkata Sorting Hub", "West Bengal"),
+    ("500001", "Hyderabad", "Hyderabad Sorting Hub", "Telangana"),
+    ("411001", "Pune", "Pune Sorting Hub", "Maharashtra"),
+    ("380001", "Ahmedabad", "Ahmedabad Sorting Hub", "Gujarat"),
+    ("302001", "Jaipur", "Jaipur Sorting Hub", "Rajasthan"),
 ]
 DEMO_CARRIERS = ["SwiftPost (DEMO)", "MetroFreight (DEMO)", "AeroParcel (DEMO)"]
+DEMO_CONTENTS = [
+    "Electronics Accessories",
+    "Apparel & Footwear",
+    "Books & Stationery",
+    "Home & Kitchen",
+    "Health & Personal Care",
+    "Hardware Components",
+]
+DEMO_SHIPPERS = [
+    ("Apex Fulfillment", "Gurugram", "122001"),
+    ("Vanguard Logistics", "Bhiwandi", "421302"),
+    ("Southern Hub Depot", "Hosur", "635109"),
+    ("Eastern Parcel Hub", "Howrah", "711101"),
+]
+DEMO_NAMES = [
+    "Aarav Sharma", "Priya Nair", "Rohan Kulkarni", "Ananya Iyer",
+    "Vikram Patel", "Neha Verma", "Karthik Reddy", "Meera Joshi",
+    "Siddharth Bose", "Kavya Menon", "Arjun Malhotra", "Divya Gupta",
+]
 DEMO_SAMPLE_AWBS = [
     "5901234567817",
     "4006381333931",
@@ -485,7 +504,7 @@ DEMO_SAMPLE_AWBS = [
 
 def _build_demo_record(idx: int, awb: str) -> tuple:
     rng = random.Random(f"2026:{awb}")
-    pin, city, hub = rng.choice(DEMO_CITIES)
+    pin, city, hub, state = rng.choice(DEMO_CITIES)
     zone = rng.choice(["A", "B", "C", "D"])
     aisle = rng.randint(1, 8)
     bay = rng.randint(1, 24)
@@ -494,6 +513,15 @@ def _build_demo_record(idx: int, awb: str) -> tuple:
     route_code = f"DEMO-{city_code}-{pin[:3]}-{zone}{aisle:02d}"
     carrier = rng.choice(DEMO_CARRIERS)
     order_id = f"ORD-{1001 + idx}"
+    weight_kg = round(rng.uniform(0.3, 4.8), 2)
+    contents = rng.choice(DEMO_CONTENTS)
+    payment_mode = rng.choice(["COD", "PREPAID"])
+    cod_amount = rng.randint(350, 2950) if payment_mode == "COD" else 0
+    ship_date = f"2026-11-{10 + (idx % 18):02d}"
+    shipper_name, shipper_city, shipper_pin = rng.choice(DEMO_SHIPPERS)
+    consignee_name = DEMO_NAMES[idx % len(DEMO_NAMES)]
+    consignee_phone = f"+91-98{rng.randint(10000000, 99999999)}"
+    consignee_address = f"{rng.randint(12, 480)}, Sector {rng.randint(1, 45)}, {city}"
     return (
         awb,
         pickup_location,
@@ -501,9 +529,21 @@ def _build_demo_record(idx: int, awb: str) -> tuple:
         hub,
         route_code,
         city,
+        state,
         pin,
         carrier,
         order_id,
+        weight_kg,
+        contents,
+        payment_mode,
+        cod_amount,
+        ship_date,
+        shipper_name,
+        shipper_city,
+        shipper_pin,
+        consignee_name,
+        consignee_phone,
+        consignee_address,
         "DEMO",
     )
 
@@ -520,9 +560,21 @@ def get_demo_db():
             destination_hub TEXT NOT NULL,
             route_code TEXT NOT NULL,
             consignee_city TEXT NOT NULL,
+            consignee_state TEXT NOT NULL,
             consignee_pin TEXT NOT NULL,
             carrier TEXT NOT NULL,
             order_id TEXT NOT NULL,
+            weight_kg REAL NOT NULL,
+            contents TEXT NOT NULL,
+            payment_mode TEXT NOT NULL,
+            cod_amount INTEGER NOT NULL,
+            ship_date TEXT NOT NULL,
+            shipper_name TEXT NOT NULL,
+            shipper_city TEXT NOT NULL,
+            shipper_pin TEXT NOT NULL,
+            consignee_name TEXT NOT NULL,
+            consignee_phone TEXT NOT NULL,
+            consignee_address TEXT NOT NULL,
             mode TEXT NOT NULL
         )
         """
@@ -531,8 +583,11 @@ def get_demo_db():
     conn.executemany(
         "INSERT INTO shipments "
         "(awb, pickup_location, destination_city, destination_hub, route_code, "
-        "consignee_city, consignee_pin, carrier, order_id, mode) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "consignee_city, consignee_state, consignee_pin, carrier, order_id, "
+        "weight_kg, contents, payment_mode, cod_amount, ship_date, "
+        "shipper_name, shipper_city, shipper_pin, consignee_name, "
+        "consignee_phone, consignee_address, mode) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         demo_records,
     )
     conn.commit()
@@ -714,6 +769,9 @@ def render_result_card(
         dest_city = shipment.get("destination_city", route.get("region", "—"))
         dest_hub = shipment.get("destination_hub", route.get("hub", "—"))
         route_code = shipment.get("route_code", f"DEMO-{route.get('pin_prefix', '000')}")
+        pay_mode = shipment.get("payment_mode", "PREPAID")
+        cod_amt = shipment.get("cod_amount", 0)
+        pay_str = f"COD (INR {cod_amt})" if pay_mode == "COD" else pay_mode
         routing_html = (
             '<div class="routing-box">'
             '<div class="routing-title">Routing (DEMO)</div>'
@@ -724,6 +782,17 @@ def render_result_card(
             f'<div><strong>Destination hub:</strong> {dest_hub}</div>'
             "</div>"
             f'<div class="routing-flow">{pickup_loc} → {dest_hub} → {dest_city}</div>'
+            '<div class="routing-title" style="margin-top:0.85rem;">Shipment Dispatch Details (DEMO)</div>'
+            '<div class="routing-grid">'
+            f'<div><strong>Courier:</strong> {shipment.get("carrier", "—")}</div>'
+            f'<div><strong>Order ID:</strong> {shipment.get("order_id", "—")}</div>'
+            f'<div><strong>Weight / Contents:</strong> {shipment.get("weight_kg", "—")} kg · {shipment.get("contents", "—")}</div>'
+            f'<div><strong>Payment / Date:</strong> {pay_str} · {shipment.get("ship_date", "—")}</div>'
+            f'<div><strong>Origin:</strong> {shipment.get("shipper_name", "—")} ({shipment.get("shipper_city", "—")} - {shipment.get("shipper_pin", "—")})</div>'
+            f'<div><strong>Consignee:</strong> {shipment.get("consignee_name", "—")} ({shipment.get("consignee_phone", "—")})</div>'
+            "</div>"
+            f'<div style="font-size:0.82rem;color:#14532D;"><strong>Delivery Address:</strong> '
+            f'{shipment.get("consignee_address", "—")}, {shipment.get("consignee_state", "—")} - {route["pin"]}</div>'
             "</div>"
         )
 
@@ -940,15 +1009,30 @@ with tab_manifest:
     st.markdown(
         '<div class="info-card">'
         '<h3 style="margin-top:0;">Courier Routing Manifest <span class="badge badge-demo">DEMO</span></h3>'
-        '<p style="color:#475569;font-size:0.9rem;">In-memory SQLite demo manifest with deterministic pickup and destination routes (no disk writes).</p>'
+        '<p style="color:#475569;font-size:0.9rem;">In-memory SQLite demo manifest with deterministic pickup, routing, and shipment dispatch details (no disk writes).</p>'
         "</div>",
         unsafe_allow_html=True,
     )
     df_manifest = pd.read_sql_query(
         "SELECT awb, pickup_location, destination_city, destination_hub, route_code, "
-        "consignee_pin, carrier, order_id, mode FROM shipments",
+        "consignee_pin, carrier, order_id, weight_kg, contents, payment_mode, cod_amount, "
+        "ship_date, consignee_name, mode FROM shipments",
         db_conn,
     )
+
+    m_col1, m_col2, m_col3, m_col4 = st.columns(4)
+    m_col1.metric("Registered Parcels (DEMO)", len(df_manifest))
+    m_col2.metric("Total COD (DEMO)", f"INR {int(df_manifest['cod_amount'].sum()):,}")
+    m_col3.metric("Carriers", int(df_manifest["carrier"].nunique()))
+    m_col4.metric("Destination Hubs", int(df_manifest["destination_hub"].nunique()))
+
+    search_q = st.text_input("Search manifest (AWB, city, hub, recipient, PIN):", key="manifest_search")
+    if search_q:
+        mask = df_manifest.apply(
+            lambda col: col.astype(str).str.contains(search_q, case=False, regex=False)
+        ).any(axis=1)
+        df_manifest = df_manifest[mask]
+
     st.dataframe(df_manifest, width="stretch", hide_index=True)
 
     st.markdown("#### PIN-to-Lane Routing Table (DEMO)")
