@@ -802,22 +802,20 @@ def render_result_card(
         else ""
     )
     card_cls = "result-card result-card-auto" if is_auto_route else "result-card result-card-review"
-    st.markdown(
-        f"""
-        <div class="{card_cls}">
-            {badge_html}
-            <div class="reason-line">{reason_text}</div>
-            <div class="value-label">{value_label}</div>
-            <div class="{value_cls}">{value_text}</div>
-            <div class="path-line"><strong>Path used:</strong> {SOURCE_LABELS.get(source, "Unreadable")}</div>
-            {attempt_html}
-            {chips_html}
-            {cons_html}
-            {routing_html}
-        </div>
-        """,
-        unsafe_allow_html=True,
+    card_html = (
+        f'<div class="{card_cls}">'
+        f"{badge_html}"
+        f'<div class="reason-line">{reason_text}</div>'
+        f'<div class="value-label">{value_label}</div>'
+        f'<div class="{value_cls}">{value_text}</div>'
+        f'<div class="path-line"><strong>Path used:</strong> {SOURCE_LABELS.get(source, "Unreadable")}</div>'
+        f"{attempt_html}"
+        f"{chips_html}"
+        f"{cons_html}"
+        f"{routing_html}"
+        "</div>"
     )
+    st.markdown(card_html, unsafe_allow_html=True)
 
     if roi_overlay is not None:
         st.image(
