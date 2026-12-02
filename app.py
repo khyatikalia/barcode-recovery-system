@@ -827,9 +827,13 @@ def render_result_card(
     if res.get("recovered") is not None:
         img_col1, img_col2 = st.columns(2)
         img_col1.image(res["gray"], caption="Model Input (3:1 Crop)", clamp=True, width="stretch")
-        img_col2.image(res["recovered"], caption="U-Net Recovered", clamp=True, width="stretch")
+        img_col2.image(res["recovered"], caption="U-Net ML Recovered", clamp=True, width="stretch")
+    elif res.get("enhanced") is not None:
+        img_col1, img_col2 = st.columns(2)
+        img_col1.image(res["gray"], caption="Pipeline Input", clamp=True, width="stretch")
+        img_col2.image(res["enhanced"], caption="OpenCV Enhanced", clamp=True, width="stretch")
     else:
-        st.image(res["gray"], caption="Pipeline Input", clamp=True, width="stretch")
+        st.image(res["gray"], caption="Pipeline Input (Direct ZXing)", clamp=True, width="stretch")
 
 
 # ---------------------------------------------------------------------------
@@ -871,10 +875,12 @@ with tab_scan:
 
     with col_in:
         st.subheader("Input")
+        st.caption(f"Connected: Direct ZXing + OpenCV CLAHE + U-Net ML Model ({device})")
         input_mode = st.radio(
             "Input method",
             ["Sample library", "Upload image", "Camera"],
             horizontal=True,
+            key="input_mode",
             label_visibility="collapsed",
         )
 
@@ -927,17 +933,19 @@ with tab_scan:
             if up is not None:
                 raw_bytes = up.read()
                 img_bgr, err = _decode_upload_bytes(raw_bytes)
-                scan_source_id = f"upload:{up.name}:{len(raw_bytes)}"
+                digest = hashlib.sha256(raw_bytes).hexdigest()[:12]
+                scan_source_id = f"upload:{up.name}:{digest}"
                 if err:
                     st.error(err)
 
         else:
             st.caption("Hold the camera steady and frame the barcode horizontally so it fills most of the view.")
-            cam = st.camera_input("Capture barcode with webcam or phone camera")
+            cam = st.camera_input("Capture barcode with webcam or phone camera", key="camera_capture")
             if cam is not None:
                 raw_bytes = cam.read()
                 img_bgr, err = _decode_upload_bytes(raw_bytes)
-                scan_source_id = f"camera:{len(raw_bytes)}"
+                digest = hashlib.sha256(raw_bytes).hexdigest()[:12]
+                scan_source_id = f"camera:{digest}"
                 if err:
                     st.error(err)
 

@@ -67,6 +67,15 @@ class TestAppStreamlit(unittest.TestCase):
         self.assertFalse(at.exception)
         self.assertEqual(len(at.session_state["scan_log"]), 0)
 
+        # 5. Switch to Camera mode and verify it renders without exceptions
+        radios = [r for r in at.radio if r.key == "input_mode"]
+        self.assertTrue(radios, "Missing input_mode radio")
+        radios[0].set_value("Camera").run()
+        self.assertFalse(at.exception, f"App raised exception on Camera mode: {at.exception}")
+        captions = "\n".join(c.value for c in at.caption)
+        self.assertIn("Direct ZXing", captions)
+        self.assertIn("U-Net ML Model", captions)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
