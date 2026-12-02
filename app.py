@@ -27,6 +27,7 @@ from pipeline import (
     route_by_pincode,
     run_pipeline,
 )
+from roi import draw_roi_box, find_barcode_roi, is_tight_barcode
 
 # ---------------------------------------------------------------------------
 # Paths & constants
@@ -608,7 +609,7 @@ def _honest_reason(res: dict, model_thr: float) -> str:
     if status == "accepted" and route is None:
         return "Held for manual review: destination PIN is missing or not in the routing table."
     if source is None:
-        return "Held for manual review: no readable EAN-13 barcode was found after enhancement and U-Net recovery."
+        return "No barcode region found. Move closer, improve lighting, and retry."
     if res.get("check_digit") is False:
         return "Held for manual review: the decoded value failed the EAN-13 check-digit guard."
     if score is not None and score < model_thr:
@@ -641,7 +642,12 @@ def _decode_upload_bytes(raw: bytes):
     return img, None
 
 
-def render_result_card(res: dict, model_thr: float) -> None:
+def render_result_card(
+    res: dict,
+    model_thr: float,
+    attempt_label: str | None = None,
+    roi_overlay: np.ndarray | None = None,
+) -> None:
     status = res.get("status")
     route = res.get("route")
     source = res.get("source")
@@ -659,7 +665,7 @@ def render_result_card(res: dict, model_thr: float) -> None:
     else:
         badge_html = '<span class="badge badge-amber">MANUAL REVIEW</span>'
         value_label = "Candidate value (not verified)" if candidate else "Decoded Value"
-        value_text = candidate or "No barcode decoded"
+        value_text = candidate or "No barcode region found"
         value_cls = "decoded-value-muted"
 
     reason_text = _honest_reason(res, model_thr)
@@ -721,6 +727,11 @@ def render_result_card(res: dict, model_thr: float) -> None:
             "</div>"
         )
 
+    attempt_html = (
+        f'<div class="path-line"><strong>Scan attempt:</strong> {attempt_label}</div>'
+        if attempt_label
+        else ""
+    )
     card_cls = "result-card result-card-auto" if is_auto_route else "result-card result-card-review"
     st.markdown(
         f"""
@@ -730,6 +741,7 @@ def render_result_card(res: dict, model_thr: float) -> None:
             <div class="value-label">{value_label}</div>
             <div class="{value_cls}">{value_text}</div>
             <div class="path-line"><strong>Path used:</strong> {SOURCE_LABELS.get(source, "Unreadable")}</div>
+            {attempt_html}
             {chips_html}
             {cons_html}
             {routing_html}
@@ -738,12 +750,19 @@ def render_result_card(res: dict, model_thr: float) -> None:
         unsafe_allow_html=True,
     )
 
+    if roi_overlay is not None:
+        st.image(
+            cv2.cvtColor(roi_overlay, cv2.COLOR_BGR2RGB),
+            caption="Detected Barcode Region (ROI Box)",
+            width="stretch",
+        )
+
     if res.get("recovered") is not None:
         img_col1, img_col2 = st.columns(2)
-        img_col1.image(res["gray"], caption="Original Input", clamp=True, width="stretch")
+        img_col1.image(res["gray"], caption="Model Input (3:1 Crop)", clamp=True, width="stretch")
         img_col2.image(res["recovered"], caption="U-Net Recovered", clamp=True, width="stretch")
     else:
-        st.image(res["gray"], caption="Original Input", clamp=True, width="stretch")
+        st.image(res["gray"], caption="Pipeline Input", clamp=True, width="stretch")
 
 
 # ---------------------------------------------------------------------------
@@ -833,6 +852,7 @@ with tab_scan:
                             st.error(f"Could not read sample file: {chosen_path.name}")
 
         elif input_mode == "Upload image":
+            st.caption("Hold the camera steady and frame the barcode horizontally so it fills most of the view.")
             up = st.file_uploader(
                 "Upload a PNG or JPG barcode image (max 5 MB)",
                 type=["png", "jpg", "jpeg"],
@@ -845,6 +865,7 @@ with tab_scan:
                     st.error(err)
 
         else:
+            st.caption("Hold the camera steady and frame the barcode horizontally so it fills most of the view.")
             cam = st.camera_input("Capture barcode with webcam or phone camera")
             if cam is not None:
                 raw_bytes = cam.read()
@@ -853,9 +874,28 @@ with tab_scan:
                 if err:
                     st.error(err)
 
+    attempt_label = None
+    roi_overlay = None
     if img_bgr is not None:
         try:
-            scan_res = run_pipeline(img_bgr, model=model, device=device, db_manifest=db_conn)
+            if input_mode == "Sample library":
+                scan_res = run_pipeline(img_bgr, model=model, device=device, db_manifest=db_conn)
+            elif is_tight_barcode(img_bgr):
+                attempt_label = "Tight barcode (ROI crop skipped)"
+                scan_res = run_pipeline(img_bgr, model=model, device=device, db_manifest=db_conn)
+            else:
+                crop, roi_box, roi_found = find_barcode_roi(img_bgr)
+                if roi_found:
+                    roi_overlay = draw_roi_box(img_bgr, roi_box)
+                    attempt_label = "Attempt 1 (ROI crop)"
+                    scan_res = run_pipeline(crop, model=model, device=device, db_manifest=db_conn)
+                    if scan_res.get("source") is None and scan_res.get("candidate") is None:
+                        attempt_label = "Attempt 2 (Full frame fallback)"
+                        scan_res = run_pipeline(img_bgr, model=model, device=device, db_manifest=db_conn)
+                else:
+                    attempt_label = "Attempt 1 (Full frame — no ROI box detected)"
+                    scan_res = run_pipeline(img_bgr, model=model, device=device, db_manifest=db_conn)
+
             if "scan_log" not in st.session_state:
                 st.session_state["scan_log"] = []
             if scan_source_id and st.session_state.get("_last_logged_source") != scan_source_id:
@@ -883,7 +923,7 @@ with tab_scan:
         if img_bgr is None:
             st.info("Select a sample, upload an image, or capture a photo to run the pipeline.")
         elif scan_res is not None:
-            render_result_card(scan_res, model_thr)
+            render_result_card(scan_res, model_thr, attempt_label=attempt_label, roi_overlay=roi_overlay)
 
     st.markdown("---")
     log_col1, log_col2 = st.columns([4, 1])
