@@ -1,8 +1,10 @@
 numpy
-opencv-python
+opencv-python-headless
 zxing-cpp
 python-stdnum
 python-barcode
 pillow
+pandas
+openpyxl
 torch
 streamlit
