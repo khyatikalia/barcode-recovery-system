@@ -40,6 +40,10 @@ temp_*.run_config.json
 *.log
 per_image*.csv
 
+# Local academic report & dossier drafts
+dossier/
+report/
+
 # Secrets & credentials
 .env
 *.key
